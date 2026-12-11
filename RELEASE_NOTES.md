@@ -1,9 +1,6 @@
-## 初回リリース · Dalamud API 15
+# Edge Battery HUD v0.2.0
 
-- DualSense Edge の残量を FF14 の画面端に表示。表示位置・余白・警告のしきい値を変更できます。
-- 複数クライアント向けに、前面の FF14 のみに表示する設定を既定で有効化。
-- 入力変換・コントローラープロファイルへの書き込みは行いません。
-
-設定: `/edgebattery`。カスタムリポジトリの URL と導入手順は README を参照してください。
-
-ビルドと残量データの自動テストを確認済み。Bluetooth 実機での動作は未確認です。接続中でも残量を含まない通信モードでは `Edge --` と表示し、モードを強制変更しません。
+- Added the Dalamud server info bar (DTR) as the default placement. Click the Edge Battery HUD item to open settings.
+- The existing corner overlay remains selectable under `/edgebattery` → 表示先.
+- Connection status on hover, charging marker, low-battery color, and labelled demo. Read-only battery monitoring is unchanged.
+- Windows x64, Dalamud API 15. The Bluetooth hardware reading still depends on the reports available from Windows.
