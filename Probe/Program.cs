@@ -47,7 +47,18 @@ Need(BatteryPacket.TryRead(usb, LinkKind.Usb, out n, out p) && n == 50, "USB 50"
 Need(!BatteryPacket.TryRead(usb, LinkKind.Bluetooth, out _, out _), "BT basic no spoofed zero");
 Need(!BatteryPacket.TryRead(usb, LinkKind.Unknown, out _, out _), "unknown link no USB assumption");
 Need(BatteryPacket.InputCrc("123456789"u8) == ReferenceCrc("123456789"u8), "independent CRC");
-Console.WriteLine("11 packet checks passed.");
+BatteryPresentation Present(BatteryView v, bool canShow = true, bool preview = false, bool hideUnknown = false)
+    => BatteryPresentation.From(v, canShow, preview, hideUnknown, 20);
+var lowView = new BatteryView(ReadingState.Known, LinkKind.Bluetooth, 20);
+Need(Present(lowView) is { Visible: true, Label: "Edge 20%", Tone: BatteryTone.Low }, "DTR low threshold");
+Need(Present(lowView with { Percent = 0, Power = PowerState.Battery }) is { Label: "Edge 0%" }, "DTR zero not missing");
+Need(Present(lowView with { Power = PowerState.Charging }) is { Label: "Edge 20% +", Tone: BatteryTone.Charging }, "DTR charging");
+Need(Present(lowView with { Percent = 60, Windows = true }).Status.Contains("/ Windows"), "DTR Windows status");
+Need(Present(new BatteryView(ReadingState.Waiting)) is { Visible: true, Label: "Edge --", Tone: BatteryTone.Muted }, "DTR not decoded");
+Need(!Present(new BatteryView(ReadingState.Waiting), hideUnknown: true).Visible, "DTR hide unknown");
+Need(!Present(lowView, canShow: false).Visible, "DTR disabled or unfocused");
+Need(Present(lowView, preview: true, hideUnknown: true) is { Visible: true, Label: "Edge 60% (DEMO)" }, "DTR demo clearly marked");
+Console.WriteLine("11 packet checks and 8 display checks passed.");
 return 0;
 
 static uint ReferenceCrc(ReadOnlySpan<byte> input)

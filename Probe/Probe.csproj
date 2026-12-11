@@ -10,5 +10,6 @@
     <Compile Include="..\EdgeBatteryHUD\BatteryPacket.cs" Link="BatteryPacket.cs" />
     <Compile Include="..\EdgeBatteryHUD\WinHid.cs" Link="WinHid.cs" />
     <Compile Include="..\EdgeBatteryHUD\BatteryMonitor.cs" Link="BatteryMonitor.cs" />
+    <Compile Include="..\EdgeBatteryHUD\BatteryPresentation.cs" Link="BatteryPresentation.cs" />
   </ItemGroup>
 </Project>
