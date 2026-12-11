@@ -1,6 +1,8 @@
 using Dalamud.Bindings.ImGui;
 using Dalamud.Configuration;
 using Dalamud.Game.Command;
+using Dalamud.Game.Gui.Dtr;
+using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using System.Numerics;
@@ -12,6 +14,7 @@ public sealed class EdgeSettings : IPluginConfiguration
 {
     public int Version { get; set; } = 1;
     public bool Visible { get; set; } = true;
+    public DisplayPlacement Placement { get; set; } = DisplayPlacement.InformationBar;
     public bool ForegroundOnly { get; set; } = true;
     public bool HideWhenUnknown { get; set; } = false;
     public int Corner { get; set; } = 0;
@@ -25,28 +28,39 @@ public sealed class Plugin : IDalamudPlugin
     private readonly IDalamudPluginInterface pi;
     private readonly ICommandManager commands;
     private readonly IClientState client;
+    private readonly IFramework framework;
+    private readonly IDtrBarEntry bar;
     private readonly BatteryMonitor monitor;
     private readonly EdgeSettings settings;
     private readonly IPluginLog log;
     private bool open, preview, disposed, foreground = true;
-    private long lastFocusCheck;
+    private long nextRefresh;
     private ReadingState? lastState;
+    private BatteryPresentation lastBar;
     private const string Command = "/edgebattery";
+    private const string EntryName = "Edge Battery HUD";
     private static readonly string[] Corners = ["左上", "右上", "左下", "右下"];
-    private static readonly Vector4 Normal = new(.72f, .95f, .78f, 1);
-    private static readonly Vector4 Low = new(1, .40f, .37f, 1);
-    private static readonly Vector4 Muted = new(.77f, .79f, .82f, 1);
-    private static readonly Vector4 Charging = new(.53f, .86f, 1, 1);
+    private static readonly string[] Placements = ["Dalamud情報バー", "画面端オーバーレイ"];
+    private static readonly BatteryView Demo = new(ReadingState.Known, LinkKind.Bluetooth, 60);
+    private bool IsBar => settings.Placement != DisplayPlacement.Overlay;
+    private bool CanShow => !settings.ForegroundOnly || foreground;
+    private bool ShowDemo => open && preview;
 
-    public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commandManager, IClientState clientState, IPluginLog pluginLog)
+    public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commandManager, IClientState clientState,
+        IPluginLog pluginLog, IFramework gameFramework, IDtrBar dtrBar)
     {
         pi = pluginInterface;
         commands = commandManager;
         client = clientState;
+        framework = gameFramework;
         log = pluginLog;
         settings = pi.GetPluginConfig() as EdgeSettings ?? new EdgeSettings();
+        bar = dtrBar.Get(EntryName);
+        bar.Shown = false;
+        bar.OnClick = _ => Open();
         monitor = new BatteryMonitor();
         _ = commands.AddHandler(Command, new CommandInfo(OnCommand) { HelpMessage = "Edge Battery HUD: settings / toggle / on / off" });
+        framework.Update += Update;
         pi.UiBuilder.Draw += Draw;
         pi.UiBuilder.OpenConfigUi += Open;
         pi.UiBuilder.OpenMainUi += Open;
@@ -61,45 +75,63 @@ public sealed class Plugin : IDalamudPlugin
             case "on": settings.Visible = true; Save(); break;
             case "off": settings.Visible = false; Save(); break;
             case "toggle": settings.Visible = !settings.Visible; Save(); break;
-            default: open = true; break;
+            default: Open(); break;
         }
     }
 
     private void Save() => pi.SavePluginConfig(settings);
 
-    private void Draw()
+    private void Update(IFramework _)
     {
-        if (disposed) return;
-        if (settings.ForegroundOnly && Environment.TickCount64 - lastFocusCheck >= 250)
+        var now = Environment.TickCount64;
+        if (disposed || now < nextRefresh) return;
+        nextRefresh = now + 250;
+
+        if (settings.ForegroundOnly)
         {
-            lastFocusCheck = Environment.TickCount64;
             var window = GetForegroundWindow();
             foreground = window != IntPtr.Zero && GetWindowThreadProcessId(window, out uint id) != 0 && id == (uint)Environment.ProcessId;
         }
 
-        var canShow = !settings.ForegroundOnly || foreground;
-        monitor.SetActive(canShow && ((client.IsLoggedIn && settings.Visible) || open));
+        var visible = client.IsLoggedIn && settings.Visible;
+        monitor.SetActive(CanShow && (visible || open));
         var data = monitor.Current;
-        if (data.State != lastState && canShow)
+        if (data.State != lastState && CanShow)
         {
             lastState = data.State;
             log.Debug("[EdgeBatteryHUD] Read state: {State}; transport: {Link}.", data.State, data.Link);
         }
 
-        if (open) DrawSettings(data);
-        if (!canShow || (!(client.IsLoggedIn && settings.Visible) && !(open && preview))) return;
-        var example = open && preview ? new BatteryView(ReadingState.Known, LinkKind.Bluetooth, 60) : data;
-        if (example.State != ReadingState.Known && settings.HideWhenUnknown) return;
-        DrawHud(example, open && preview);
+        var current = BatteryPresentation.From(data, IsBar && CanShow && client.IsLoggedIn && (visible || ShowDemo),
+            ShowDemo, settings.HideWhenUnknown, settings.Warning);
+        if (current == lastBar) return;
+        lastBar = current;
+        if (!current.Visible) { bar.Shown = false; return; }
+
+        bar.Text = current.Tone == BatteryTone.Low
+            ? new SeStringBuilder().AddUiForeground(current.Label, 17).Build()
+            : new SeStringBuilder().AddText(current.Label).Build();
+        bar.Tooltip = new SeStringBuilder().AddText("DualSense Edge\n" + current.Status + "\nクリックで設定").Build();
+        bar.Shown = true;
     }
 
-    private void DrawHud(BatteryView view, bool isPreview)
+    private void Draw()
+    {
+        if (disposed) return;
+        var data = monitor.Current;
+        if (open) DrawSettings(data);
+        if (IsBar) return;
+        var presentation = BatteryPresentation.From(data, CanShow && ((client.IsLoggedIn && settings.Visible) || ShowDemo),
+            ShowDemo, settings.HideWhenUnknown, settings.Warning);
+        if (presentation.Visible) DrawHud(ShowDemo ? Demo : data, presentation);
+    }
+
+    private void DrawHud(BatteryView view, BatteryPresentation presentation)
     {
         var v = ImGui.GetMainViewport();
         if (v.Size.X < 120 || v.Size.Y < 90) return;
         var has = view.State == ReadingState.Known;
-        var suffix = view.Power == PowerState.Charging ? " +" : "";
-        var text = isPreview ? "Edge 60% (DEMO)" : has ? $"Edge {view.Percent}%{suffix}" : "Edge --";
+        var text = presentation.Label;
         // Draw directly, with no input or focus target.
         var d = ImGui.GetForegroundDrawList();
         var font = ImGui.GetFontSize();
@@ -113,7 +145,13 @@ public sealed class Plugin : IDalamudPlugin
         var y = corner < 2 ? my : v.Size.Y - height - my;
         var p = v.Pos + new Vector2(x, y);
         var q = p + new Vector2(width, height);
-        var color = !has ? Muted : view.Power == PowerState.Charging ? Charging : view.Percent <= settings.Warning ? Low : Normal;
+        var color = presentation.Tone switch
+        {
+            BatteryTone.Low => new Vector4(1, .40f, .37f, 1),
+            BatteryTone.Charging => new Vector4(.53f, .86f, 1, 1),
+            BatteryTone.Muted => new Vector4(.77f, .79f, .82f, 1),
+            _ => new Vector4(.72f, .95f, .78f, 1)
+        };
         var tint = ImGui.ColorConvertFloat4ToU32(color);
         d.AddRectFilled(p, q, 0xe41c1d26, 6f);
         d.AddRectFilled(p + new Vector2(8, height - 5), p + new Vector2(width - 8, height - 3), 0xff4b4651, 1f);
@@ -124,37 +162,43 @@ public sealed class Plugin : IDalamudPlugin
 
     private void DrawSettings(BatteryView v)
     {
-        ImGui.SetNextWindowSize(new Vector2(390, 335), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new Vector2(410, 350), ImGuiCond.FirstUseEver);
         var draw = ImGui.Begin("Edge Battery HUD##EdgeSettings", ref open, ImGuiWindowFlags.NoCollapse);
         try
         {
             if (!draw) return;
             var changed = false;
             bool on = settings.Visible, fg = settings.ForegroundOnly, hide = settings.HideWhenUnknown;
+            int placement = IsBar ? 0 : 1;
             int corner = Math.Clamp(settings.Corner, 0, 3), x = settings.OffsetX, y = settings.OffsetY, low = settings.Warning;
             if (ImGui.Checkbox("残量を表示", ref on)) { settings.Visible = on; changed = true; }
-            if (ImGui.Checkbox("手前にあるFF14にだけ表示", ref fg)) { settings.ForegroundOnly = fg; changed = true; }
-            if (ImGui.Checkbox("残量が読めないときは非表示", ref hide)) { settings.HideWhenUnknown = hide; changed = true; }
-            if (ImGui.BeginCombo("表示位置", Corners[corner]))
+            if (ImGui.BeginCombo("表示先", Placements[placement]))
             {
-                for (var i = 0; i < Corners.Length; i++)
-                    if (ImGui.Selectable(Corners[i], corner == i)) { settings.Corner = i; changed = true; }
+                for (var i = 0; i < Placements.Length; i++)
+                    if (ImGui.Selectable(Placements[i], placement == i)) { settings.Placement = (DisplayPlacement)i; changed = true; }
                 ImGui.EndCombo();
             }
-            if (ImGui.SliderInt("左右の余白", ref x, 0, 500)) { settings.OffsetX = x; changed = true; }
-            if (ImGui.SliderInt("上下の余白", ref y, 0, 500)) { settings.OffsetY = y; changed = true; }
+            if (ImGui.Checkbox("手前にあるFF14にだけ表示", ref fg)) { settings.ForegroundOnly = fg; changed = true; }
+            if (ImGui.Checkbox("残量が読めないときは非表示", ref hide)) { settings.HideWhenUnknown = hide; changed = true; }
+            if (!IsBar)
+            {
+                if (ImGui.BeginCombo("表示位置", Corners[corner]))
+                {
+                    for (var i = 0; i < Corners.Length; i++)
+                        if (ImGui.Selectable(Corners[i], corner == i)) { settings.Corner = i; changed = true; }
+                    ImGui.EndCombo();
+                }
+                if (ImGui.SliderInt("左右の余白", ref x, 0, 500)) { settings.OffsetX = x; changed = true; }
+                if (ImGui.SliderInt("上下の余白", ref y, 0, 500)) { settings.OffsetY = y; changed = true; }
+            }
+            else
+            {
+                ImGui.TextWrapped("並び順・表示／非表示は /xlsettings のサーバー情報バーで調整できます。");
+            }
             if (ImGui.SliderInt("赤くする残量", ref low, 0, 50)) { settings.Warning = low; changed = true; }
             _ = ImGui.Checkbox("デモ表示（配置確認用）", ref preview);
             ImGui.Separator();
-            var status = v.State switch
-            {
-                ReadingState.Known => $"{v.Percent}%（{v.Link}{(v.Windows ? " / Windows" : "")}）",
-                ReadingState.NotFound => "DualSense Edgeの接続待ち",
-                ReadingState.Waiting => "接続済み・残量データ待ち",
-                ReadingState.Unavailable => "コントローラーの情報を読み取れません",
-                _ => "待機中"
-            };
-            ImGui.TextUnformatted("状態： " + status);
+            ImGui.TextUnformatted("状態： " + BatteryPresentation.Describe(v));
             ImGui.TextWrapped("Bluetoothの接続状態によっては残量が送られません。入力方式の切り替えは行いません。");
             if (changed) Save();
         }
@@ -165,10 +209,13 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (disposed) return;
         disposed = true;
+        framework.Update -= Update;
         pi.UiBuilder.Draw -= Draw;
         pi.UiBuilder.OpenConfigUi -= Open;
         pi.UiBuilder.OpenMainUi -= Open;
         _ = commands.RemoveHandler(Command);
+        bar.OnClick = null;
+        bar.Remove();
         monitor.Dispose();
     }
 
