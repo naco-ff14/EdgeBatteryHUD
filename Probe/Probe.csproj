@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\EdgeBatteryHUD\BatteryPacket.cs" Link="BatteryPacket.cs" />
+    <Compile Include="..\EdgeBatteryHUD\WinHid.cs" Link="WinHid.cs" />
+    <Compile Include="..\EdgeBatteryHUD\BatteryMonitor.cs" Link="BatteryMonitor.cs" />
+  </ItemGroup>
+</Project>
