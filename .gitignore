@@ -1,0 +1,8 @@
+**/bin/
+**/obj/
+/Plugin/
+/release/
+/.vs/
+/.idea/
+*.user
+*.log
